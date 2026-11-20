@@ -5,8 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Video } from "@/lib/catalogue";
 import { Icon } from "./icon";
 import {
-  attemptAutoplay,
-  readAudioPreference,
+  bindPlaybackPreferences,
   saveAudioPreference,
 } from "@/lib/playback";
 import { YouTubePlayer } from "./youtube-player";
@@ -29,35 +28,11 @@ export function VideoPlayer({
   useEffect(() => {
     const element = media.current;
     if (!element) return;
-    let active = true;
-    let expected = readAudioPreference();
-    element.muted = expected.muted;
-    element.volume = expected.volume;
-    const rememberChange = () => {
-      if (
-        element.muted === expected.muted &&
-        element.volume === expected.volume
-      )
-        return;
-      expected = { muted: element.muted, volume: element.volume };
-      saveAudioPreference(expected);
-      if (active && !element.muted) setAutomaticMute(false);
-    };
-    element.addEventListener("volumechange", rememberChange);
-    if (autoPlay)
-      void attemptAutoplay(
-        element,
-        () => {
-          expected = { ...expected, muted: true };
-          setAutomaticMute(true);
-        },
-        () => active,
-      );
-    return () => {
-      active = false;
-      rememberChange();
-      element.removeEventListener("volumechange", rememberChange);
-    };
+    return bindPlaybackPreferences(element, {
+      autoPlay,
+      onAutomaticMute: setAutomaticMute,
+      rememberOnDispose: true,
+    });
   }, [autoPlay, video.source]);
   return (
     <div className="relative aspect-video w-full overflow-hidden bg-black [&_iframe]:absolute [&_iframe]:inset-0 [&_iframe]:block [&_iframe]:size-full [&_iframe]:border-0 [&_video]:absolute [&_video]:inset-0 [&_video]:block [&_video]:size-full [&_video]:object-contain">

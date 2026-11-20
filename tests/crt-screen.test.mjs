@@ -47,6 +47,12 @@ test("screen shader explicitly decodes video and encodes output only once", () =
   assert.match(crtFragmentShader, /vec3 color = vec3\(0.0\)/);
   assert.match(
     crtFragmentShader,
-    /lessThanEqual\(abs\(uv - 0.5\), filmSize \* 0.5\)/,
+    /lessThanEqual\(abs\(uv - 0.5\), tvFilmSize \* 0.5\)/,
   );
+});
+
+test("screen shader uses the shared height-fit dimensions with or without CRT", () => {
+  assert.match(crtFragmentShader, /uniform vec2 tvFilmSize/);
+  assert.match(crtFragmentShader, /\(uv - 0.5\) \/ tvFilmSize \+ 0.5/);
+  assert.doesNotMatch(crtFragmentShader, /tvAspect|screenAspect/);
 });

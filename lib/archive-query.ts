@@ -4,7 +4,6 @@ export type Filters = {
   q: string;
   year: string;
   categories: string[];
-  source: string;
   dvd: string;
   sort: string;
 };
@@ -12,7 +11,6 @@ export const defaultFilters: Filters = {
   q: "",
   year: "",
   categories: [],
-  source: "",
   dvd: "",
   sort: "added",
 };
@@ -22,9 +20,6 @@ export function readFilters(search: string): Filters {
     q: p.get("q") || "",
     year: p.get("year") || "",
     categories: p.getAll("category"),
-    source: ["dvd", "online"].includes(p.get("source") || "")
-      ? p.get("source")!
-      : "",
     dvd: p.get("dvd") || "",
     sort: ["added", "title", "oldest", "newest"].includes(p.get("sort") || "")
       ? p.get("sort")!
@@ -36,7 +31,6 @@ export function filterSearch(filters: Filters): string {
   if (filters.q) p.set("q", filters.q);
   if (filters.year) p.set("year", filters.year);
   filters.categories.forEach((c) => p.append("category", c));
-  if (filters.source) p.set("source", filters.source);
   if (filters.dvd) p.set("dvd", filters.dvd);
   if (filters.sort !== "added") p.set("sort", filters.sort);
   return p.toString();
@@ -68,8 +62,6 @@ export function queryVideos(videos: Video[], filters: Filters): Video[] {
             : String(v.year) === filters.year)) &&
         (!filters.categories.length ||
           filters.categories.includes(v.category)) &&
-        (!filters.source ||
-          (filters.source === "dvd" ? !!v.dvdSlug : !v.dvdSlug)) &&
         (!filters.dvd || v.dvdSlug === filters.dvd)
       );
     })

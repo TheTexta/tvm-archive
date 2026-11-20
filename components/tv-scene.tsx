@@ -14,6 +14,7 @@ import {
   VSMShadowMap,
   PerspectiveCamera,
   PlaneGeometry,
+  Raycaster,
   Scene,
   ShaderMaterial,
   ShadowMaterial,
@@ -27,35 +28,45 @@ import {
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { ScreenLighting } from "@/lib/screen-lighting";
+import { screenFilmSize } from "@/lib/screen-light-sampling";
+import {
+  tvParallaxAmplitude,
+  tvZoomBlend,
+  tvZoomDistance,
+} from "@/lib/tv-camera";
 import { configureMaterialLightProcessing } from "@/lib/material-light-processing";
+import { createModelResourceOwner } from "@/lib/model-resources";
 import {
   crtFragmentShader,
   crtRaster,
   crtVertexShader,
 } from "@/lib/crt-screen";
-import {
-  canTrialAfterBaseline,
-  canTrialTextureDetail,
-  defaultToEnhancedDetail,
-  enhancedDetailIsSmooth,
-  p90FrameTime,
-} from "@/lib/scene-quality";
+import { AdaptiveSceneQuality } from "@/lib/adaptive-scene-quality";
 
 // Avoid retrying a failed desktop upgrade on every shuffle within this tab.
-let desktopDetailRejected = false;
-let crtRejected = false;
-let screenLightRejected = false;
+const qualityRejections = { desktop: false, crt: false, light: false };
 
 export default function TVScene({
   video,
   onReady,
   onError,
+  zoomed,
+  onZoomChange,
 }: {
   video: HTMLVideoElement;
   onReady: () => void;
   onError: () => void;
+  zoomed: boolean;
+  onZoomChange: (zoomed: boolean) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
+  const zoomState = useRef(zoomed);
+  const refreshZoom = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    zoomState.current = zoomed;
+    refreshZoom.current?.();
+  }, [zoomed]);
 
   useEffect(() => {
     const mount = container.current;
@@ -142,15 +153,19 @@ export default function TVScene({
     texture.flipY = false;
 
     // The source's 200 still-frame meshes are replaced by one dedicated plane.
-    // Keep each recording's natural proportions inside the Radiola CRT aperture.
-    const aspect = { value: 4 / 3 };
+    // Preserve proportions while filling the CRT vertically and cropping sides.
+    const screenAspect = 0.52 / 0.442;
+    const filmSize = {
+      value: new Vector2(...screenFilmSize(4 / 3, screenAspect)),
+    };
     const raster = { value: new Vector2(320, 240) };
     const crt = { value: 0 };
     const updateAspect = () => {
-      aspect.value =
+      const aspect =
         video.videoWidth && video.videoHeight
           ? video.videoWidth / video.videoHeight
           : 4 / 3;
+      filmSize.value.set(...screenFilmSize(aspect, screenAspect));
       raster.value.set(...crtRaster(video.videoWidth, video.videoHeight));
     };
     video.addEventListener("loadedmetadata", updateAspect);
@@ -158,7 +173,7 @@ export default function TVScene({
     const screenMaterial = new ShaderMaterial({
       uniforms: {
         tvVideo: { value: texture },
-        tvAspect: aspect,
+        tvFilmSize: filmSize,
         tvRaster: raster,
         tvCrt: crt,
       },
@@ -168,18 +183,58 @@ export default function TVScene({
     });
     let active = true;
     let model: Group | undefined;
+    const modelResources = createModelResourceOwner();
     let modelReady = false;
     let screenLighting: ScreenLighting | null = null;
     let lightingGeneration = 0;
     let lightingTask: Promise<void> | null = null;
     let playbackScreen: Mesh | null = null;
-    const lightFrames: number[] = [];
-    let lightWarmup = 20;
     let frame = 0;
     let visible = true;
+    let fullscreen = document.fullscreenElement === video;
     let baseDistance = 6.6;
     const pointer = { x: 0, y: 0 };
+    const parallax = new Vector2(
+      ...tvParallaxAmplitude(mount.clientWidth, zoomState.current),
+    );
     const target = new Vector3();
+    const restFocus = new Vector3(0, 0.05, 0);
+    const lookAt = restFocus.clone();
+    const lookTarget = new Vector3();
+    const zoomTarget = new Vector3();
+    const zoomFocus = new Vector3();
+    let cameraFrame = 0;
+    let zoomTransition = false;
+    mount.dataset.zoom = zoomState.current ? "in" : "out";
+    const raycaster = new Raycaster();
+    const pickPosition = new Vector2();
+    let hoverPosition: { x: number; y: number } | null = null;
+    const hitsTelevision = (x: number, y: number) => {
+      if (!model || !modelReady || !visible || fullscreen) return false;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (
+        !rect.width ||
+        !rect.height ||
+        x < rect.left ||
+        x > rect.right ||
+        y < rect.top ||
+        y > rect.bottom
+      )
+        return false;
+      pickPosition.set(
+        ((x - rect.left) / rect.width) * 2 - 1,
+        -((y - rect.top) / rect.height) * 2 + 1,
+      );
+      camera.updateMatrixWorld();
+      raycaster.setFromCamera(pickPosition, camera);
+      return raycaster.intersectObject(model, true).length > 0;
+    };
+    const updateCursor = () => {
+      renderer.domElement.style.cursor =
+        hoverPosition && hitsTelevision(hoverPosition.x, hoverPosition.y)
+          ? "pointer"
+          : "";
+    };
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
     const navigatorHints = navigator as Navigator & {
@@ -194,45 +249,31 @@ export default function TVScene({
       deviceMemory: navigatorHints.deviceMemory,
       hardwareConcurrency: navigator.hardwareConcurrency,
     });
-    let quality: "basic" | "loading" | "trial" | "enhanced" | "rejected" =
-      "basic";
-    mount.dataset.graphics = quality;
+    const quality = new AdaptiveSceneQuality(qualityRejections);
+    mount.dataset.graphics = quality.quality;
     let generation = 0;
     let highResolutionColor: Texture | null = null;
     const originalColorMaps = new Map<MeshStandardMaterial, Texture>();
     const textureFilters = new Map<Texture, number>();
-    const baselineFrames: number[] = [];
-    const enhancedFrames: number[] = [];
-    let baselineP90 = 0;
-    let warmupFrames = 0;
-    let previousFrame = 0;
-    const crtFrames: number[] = [];
-    let crtWarmup = 20;
     const updateCrt = () => {
-      crt.value = !crtRejected && canTrialTextureDetail(hardware()) ? 1 : 0;
+      crt.value = quality.crt ? 1 : 0;
       mount.dataset.crt = crt.value ? "lottes" : "off";
-      crtFrames.length = 0;
-      crtWarmup = 20;
     };
     mount.dataset.screenLight = "off";
     const requestedLighting = new URLSearchParams(window.location.search).get(
       "screenLight",
     );
-    const stopScreenLighting = () => {
+    const stopScreenLighting = (resetTiming = true) => {
       lightingGeneration++;
       lightingTask = null;
       screenLighting?.dispose();
       screenLighting = null;
-      lightFrames.length = 0;
-      crtFrames.length = 0;
-      crtWarmup = 20;
+      if (resetTiming) quality.reset("lighting-stopped");
       mount.dataset.screenLight = "off";
       delete mount.dataset.screenRays;
     };
     const canLightScreen = () =>
-      requestedLighting !== "off" &&
-      !screenLightRejected &&
-      canTrialTextureDetail(hardware());
+      requestedLighting !== "off" && quality.canLight(hardware());
     const syncScreenLighting = (): Promise<void> => {
       if (!canLightScreen()) {
         stopScreenLighting();
@@ -275,13 +316,10 @@ export default function TVScene({
             },
           );
           if (!screenLighting) {
-            screenLightRejected = true;
+            qualityRejections.light = true;
             return;
           }
-          lightFrames.length = 0;
-          lightWarmup = 20;
-          crtFrames.length = 0;
-          previousFrame = 0;
+          quality.reset("lighting-started");
           mount.dataset.screenLight = screenLighting.mode;
           if (screenLighting.raySamples)
             mount.dataset.screenRays = String(screenLighting.raySamples);
@@ -289,7 +327,7 @@ export default function TVScene({
         })
         .catch(() => {
           if (active && currentGeneration === lightingGeneration) {
-            screenLightRejected = true;
+            qualityRejections.light = true;
             stopScreenLighting();
           }
         })
@@ -301,10 +339,9 @@ export default function TVScene({
     };
     let previousWidth = 0;
     let previousHeight = 0;
-    let desktopView = false;
-    const setQuality = (next: typeof quality) => {
-      quality = next;
-      mount.dataset.graphics = next;
+    const syncQuality = () => {
+      mount.dataset.graphics = quality.quality;
+      updateCrt();
     };
     const restoreTextureFiltering = () => {
       textureFilters.forEach((anisotropy, map) => {
@@ -325,10 +362,9 @@ export default function TVScene({
       highResolutionColor = null;
     };
     const rejectDetail = () => {
-      if (desktopView && baselineP90 === 0) desktopDetailRejected = true;
+      quality.rejectDetail();
       discardDetail();
-      setQuality("rejected");
-      enhancedFrames.length = 0;
+      syncQuality();
     };
     const enhanceTextureFiltering = () => {
       const anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 4);
@@ -395,7 +431,8 @@ export default function TVScene({
       return true;
     };
     const tryTextureDetail = async (desktopDefault = false) => {
-      setQuality("loading");
+      quality.loadingDetail();
+      syncQuality();
       const currentGeneration = ++generation;
       let color: Texture | null = null;
       try {
@@ -408,8 +445,8 @@ export default function TVScene({
         }
         if (!visible || document.hidden || (!desktopDefault && video.paused)) {
           color.dispose();
-          baselineFrames.length = 0;
-          setQuality("basic");
+          quality.deferDetail();
+          syncQuality();
           return;
         }
         if (!applyHighResolutionColor(color)) {
@@ -419,114 +456,81 @@ export default function TVScene({
         }
         color = null;
         enhanceTextureFiltering();
-        enhancedFrames.length = 0;
-        warmupFrames = 20;
-        if (desktopDefault) baselineP90 = 0;
-        setQuality(desktopDefault ? "enhanced" : "trial");
+        quality.loadedDetail(desktopDefault);
+        syncQuality();
       } catch {
         color?.dispose();
         if (active && currentGeneration === generation) rejectDetail();
       }
     };
     const measureFrame = (now: number) => {
-      if (video.paused || video.ended) {
-        previousFrame = 0;
-        return;
+      const actions = quality.frame(now, {
+        playing: !video.paused && !video.ended,
+        lighting: Boolean(screenLighting),
+        raySamples: screenLighting?.raySamples,
+        modelReady: Boolean(model),
+        hardware: hardware(),
+      });
+      if (actions.reduceLight) {
+        screenLighting?.reduceQuality?.();
+        mount.dataset.screenRays = String(screenLighting?.raySamples);
       }
-      const elapsed = previousFrame ? now - previousFrame : 0;
-      previousFrame = now;
-      if (screenLighting && elapsed >= 5 && elapsed < 1000) {
-        if (lightWarmup > 0) lightWarmup--;
-        else {
-          lightFrames.push(elapsed);
-          if (lightFrames.length >= 90) {
-            if ((p90FrameTime(lightFrames) ?? 0) > 24) {
-              if (screenLighting.reduceQuality?.()) {
-                lightWarmup = 20;
-                mount.dataset.screenRays = String(screenLighting.raySamples);
-              } else {
-                screenLightRejected = true;
-                stopScreenLighting();
-              }
-            }
-            lightFrames.length = 0;
-          }
-        }
-      }
-      // Independently guard the screen effect, including on the basic atlas.
-      // Remove optional area lighting first before judging CRT performance.
-      if (crt.value && !screenLighting && elapsed >= 5 && elapsed < 1000) {
-        if (crtWarmup > 0) crtWarmup--;
-        else {
-          crtFrames.push(elapsed);
-          if (crtFrames.length >= 90) {
-            if ((p90FrameTime(crtFrames) ?? 0) > 24) {
-              crtRejected = true;
-              updateCrt();
-            }
-            crtFrames.length = 0;
-          }
-        }
-      }
-      if (elapsed < 5 || elapsed > 100) return;
-      if (quality === "basic") {
-        if (desktopView && desktopDetailRejected) {
-          setQuality("rejected");
-          return;
-        }
-        baselineFrames.push(elapsed);
-        if (baselineFrames.length < 90) return;
-        if (
-          !model ||
-          !canTrialTextureDetail(hardware()) ||
-          !canTrialAfterBaseline(baselineFrames)
-        ) {
-          setQuality("rejected");
-          return;
-        }
-        baselineP90 = p90FrameTime(baselineFrames) ?? 20;
-        void tryTextureDetail();
-      } else if (quality === "trial" || quality === "enhanced") {
-        if (warmupFrames > 0) {
-          warmupFrames--;
-          return;
-        }
-        enhancedFrames.push(elapsed);
-        if (enhancedFrames.length < 90) return;
-        const smooth = baselineP90
-          ? enhancedDetailIsSmooth(baselineP90, enhancedFrames)
-          : canTrialAfterBaseline(enhancedFrames);
-        enhancedFrames.length = 0;
-        if (!smooth) rejectDetail();
-        else if (quality === "trial") setQuality("enhanced");
-      }
+      if (actions.stopLight) stopScreenLighting(false);
+      if (actions.discardDetail) discardDetail();
+      if (actions.loadDetail) void tryTextureDetail();
+      syncQuality();
     };
     const render = (now: number) => {
       frame = 0;
-      if (!active || !visible || document.hidden) return;
-      target.set(
-        -pointer.x * (mount.clientWidth < 640 ? 0.2 : 0.7),
-        0.3 + pointer.y * 0.35,
-        baseDistance,
-      );
-      if (reducedMotion.matches) camera.position.copy(target);
-      else camera.position.lerp(target, 0.06);
-      camera.lookAt(0, 0.05, 0);
+      if (!active || !visible || document.hidden || fullscreen) return;
+      if (zoomState.current) {
+        target.copy(zoomTarget);
+        lookTarget.copy(zoomFocus);
+      } else {
+        target.set(0, 0.3, baseDistance);
+        lookTarget.copy(restFocus);
+      }
+      target.x -= pointer.x * parallax.x;
+      target.y += pointer.y * parallax.y;
+      const elapsed = cameraFrame ? now - cameraFrame : 1000 / 60;
+      cameraFrame = now;
+      const blend =
+        zoomState.current || zoomTransition || reducedMotion.matches
+          ? tvZoomBlend(elapsed, reducedMotion.matches)
+          : 0.06;
+      const cameraMoving =
+        camera.position.distanceToSquared(target) > 0.00001 ||
+        lookAt.distanceToSquared(lookTarget) > 0.00001;
+      camera.position.lerp(target, blend);
+      lookAt.lerp(lookTarget, blend);
+      camera.lookAt(lookAt);
       if (screenLighting && !screenLighting.update(now)) {
-        screenLightRejected = true;
+        qualityRejections.light = true;
         stopScreenLighting();
       }
       renderer.render(scene, camera);
+      if (cameraMoving && hoverPosition) updateCursor();
       measureFrame(now);
-      if (
-        (!video.paused && !video.ended) ||
-        screenLighting?.settling ||
-        camera.position.distanceToSquared(target) > 0.00001
-      )
+      const moving =
+        camera.position.distanceToSquared(target) > 0.00001 ||
+        lookAt.distanceToSquared(lookTarget) > 0.00001;
+      if (!moving) zoomTransition = false;
+      if ((!video.paused && !video.ended) || screenLighting?.settling || moving)
         frame = requestAnimationFrame(render);
     };
     const refresh = () => {
       if (model && !frame) frame = requestAnimationFrame(render);
+    };
+    refreshZoom.current = () => {
+      pointer.x = 0;
+      pointer.y = 0;
+      parallax.set(
+        ...tvParallaxAmplitude(mount.clientWidth, zoomState.current),
+      );
+      cameraFrame = 0;
+      zoomTransition = true;
+      mount.dataset.zoom = zoomState.current ? "in" : "out";
+      refresh();
     };
     const onPointerMove = (event: PointerEvent) => {
       if (
@@ -537,7 +541,52 @@ export default function TVScene({
         return;
       pointer.x = (event.clientX / window.innerWidth) * 2 - 1;
       pointer.y = (event.clientY / window.innerHeight) * 2 - 1;
+      if (!frame) cameraFrame = 0;
       refresh();
+    };
+    const onHover = (event: PointerEvent) => {
+      if (event.pointerType === "touch") return;
+      hoverPosition = { x: event.clientX, y: event.clientY };
+      updateCursor();
+    };
+    const onPointerLeave = () => {
+      hoverPosition = null;
+      updateCursor();
+    };
+    const onClick = (event: MouseEvent) => {
+      if (hitsTelevision(event.clientX, event.clientY))
+        onZoomChange(!zoomState.current);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !fullscreen &&
+        !document.fullscreenElement &&
+        visible &&
+        zoomState.current
+      ) {
+        event.preventDefault();
+        onZoomChange(false);
+      }
+    };
+    const updateZoomTarget = () => {
+      if (!model || !mount.clientWidth || !mount.clientHeight) return;
+      const bounds = new Box3().setFromObject(model);
+      const dimensions = bounds.getSize(new Vector3());
+      const focusBounds = playbackScreen
+        ? new Box3().setFromObject(playbackScreen)
+        : bounds;
+      focusBounds.getCenter(zoomFocus);
+      const distance = tvZoomDistance({
+        tvWidth: dimensions.x,
+        tvHeight: dimensions.y,
+        viewportWidth: mount.clientWidth,
+        viewportHeight: mount.clientHeight,
+        fov: camera.fov,
+        frontOffset: bounds.max.z - zoomFocus.z,
+      });
+      zoomTarget.set(zoomFocus.x, zoomFocus.y, zoomFocus.z + distance);
     };
     const onMotionChange = () => {
       pointer.x = 0;
@@ -557,38 +606,12 @@ export default function TVScene({
         return;
       previousWidth = width;
       previousHeight = height;
-      const wasDesktop = desktopView;
-      desktopView = defaultToEnhancedDetail(hardware(), finePointer.matches);
-      updateCrt();
+      parallax.set(...tvParallaxAmplitude(width, zoomState.current));
+      const detailAction = quality.resize(hardware(), finePointer.matches);
+      syncQuality();
       void syncScreenLighting();
-      lightFrames.length = 0;
-      lightWarmup = 20;
-      previousFrame = 0;
-      baselineFrames.length = 0;
-      if (quality === "loading") {
-        if (!desktopView || wasDesktop !== desktopView) {
-          generation++;
-          setQuality("basic");
-        }
-      } else if (quality === "trial" || quality === "enhanced") {
-        if (desktopView && desktopDetailRejected) {
-          discardDetail();
-          setQuality("rejected");
-        } else if (wasDesktop && !desktopView) {
-          discardDetail();
-          setQuality("basic");
-          baselineP90 = 0;
-        } else if (!desktopView && !canTrialTextureDetail(hardware())) {
-          rejectDetail();
-        } else {
-          enhancedFrames.length = 0;
-          warmupFrames = 20;
-          if (desktopView) baselineP90 = 0;
-          setQuality(desktopView ? "enhanced" : "trial");
-        }
-      } else if (quality === "rejected" && wasDesktop && !desktopView) {
-        setQuality("basic");
-      }
+      if (detailAction === "cancel") generation++;
+      else if (detailAction === "discard") discardDetail();
       const aspect = width / height;
       baseDistance = Math.max(
         6.6,
@@ -596,17 +619,13 @@ export default function TVScene({
         height < 700 ? 11.3 : 0,
       );
       if (!model) camera.position.set(0, 0.3, baseDistance);
-      camera.lookAt(0, 0.05, 0);
+      camera.lookAt(lookAt);
       camera.aspect = aspect;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height);
-      if (
-        quality === "basic" &&
-        desktopView &&
-        !desktopDetailRejected &&
-        modelReady &&
-        visible
-      )
+      updateZoomTarget();
+      updateCursor();
+      if (quality.wantsDesktopDetail && modelReady && visible)
         void tryTextureDetail(true);
       refresh();
     };
@@ -615,47 +634,54 @@ export default function TVScene({
     const intersection = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
       if (!visible) {
-        previousFrame = 0;
-        crtFrames.length = 0;
-        crtWarmup = 20;
-        lightFrames.length = 0;
-        lightWarmup = 20;
-        enhancedFrames.length = 0;
-        warmupFrames = 20;
-      } else if (
-        modelReady &&
-        desktopView &&
-        !desktopDetailRejected &&
-        quality === "basic"
-      ) {
+        cameraFrame = 0;
+        quality.reset("offscreen");
+      } else if (modelReady && quality.wantsDesktopDetail) {
         void tryTextureDetail(true);
       }
       refresh();
     });
     intersection.observe(mount);
     window.addEventListener("pointermove", onPointerMove, { passive: true });
+    renderer.domElement.addEventListener("pointermove", onHover, {
+      passive: true,
+    });
+    renderer.domElement.addEventListener("pointerleave", onPointerLeave);
+    renderer.domElement.addEventListener("click", onClick);
+    window.addEventListener("keydown", onKeyDown);
     reducedMotion.addEventListener("change", onMotionChange);
     finePointer.addEventListener("change", onMotionChange);
     video.addEventListener("playing", refresh);
     video.addEventListener("pause", refresh);
     video.addEventListener("seeked", refresh);
     const onVisibilityChange = () => {
-      if (document.hidden) {
-        previousFrame = 0;
-        crtFrames.length = 0;
-        crtWarmup = 20;
-        lightFrames.length = 0;
-        lightWarmup = 20;
+      if (document.hidden || fullscreen) {
+        cameraFrame = 0;
+        quality.reset("hidden");
       }
       refresh();
     };
+    const onFullscreenChange = () => {
+      fullscreen = document.fullscreenElement === video;
+      onVisibilityChange();
+    };
+    const onNativeFullscreenBegin = () => {
+      fullscreen = true;
+      onVisibilityChange();
+    };
+    const onNativeFullscreenEnd = () => {
+      fullscreen = false;
+      onVisibilityChange();
+    };
     document.addEventListener("visibilitychange", onVisibilityChange);
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    video.addEventListener("webkitbeginfullscreen", onNativeFullscreenBegin);
+    video.addEventListener("webkitendfullscreen", onNativeFullscreenEnd);
     resize();
 
-    const initiallyEnhanced = desktopView && !desktopDetailRejected;
-    if (desktopView && desktopDetailRejected) setQuality("rejected");
+    const initiallyEnhanced = quality.initialDetail();
     const initialGeneration = initiallyEnhanced ? ++generation : generation;
-    if (initiallyEnhanced) setQuality("loading");
+    syncQuality();
     let loadFailed = false;
     let initialColor: Texture | null = null;
     const colorPromise: Promise<Texture | null> = initiallyEnhanced
@@ -665,6 +691,7 @@ export default function TVScene({
             initialColor = color;
             if (!active || loadFailed) {
               color.dispose();
+              initialColor = null;
               return null;
             }
             return color;
@@ -672,18 +699,34 @@ export default function TVScene({
           .catch(() => null)
       : Promise.resolve(null);
     void Promise.all([
-      new GLTFLoader().loadAsync("/models/construct-tv.glb"),
+      new GLTFLoader().loadAsync("/models/construct-tv.glb").then((gltf) => {
+        const screen = gltf.scene.getObjectByName("PlaybackScreen");
+        const accepted = modelResources.accept(
+          gltf.scene,
+          screen instanceof Mesh,
+        );
+        return accepted ? gltf : null;
+      }),
       colorPromise,
     ])
       .then(async ([gltf, color]) => {
         if (!active) {
           color?.dispose();
+          initialColor = null;
+          return;
+        }
+        if (!gltf) {
+          color?.dispose();
+          initialColor = null;
+          onError();
           return;
         }
         const loaded = gltf.scene;
         const screen = loaded.getObjectByName("PlaybackScreen");
         if (!(screen instanceof Mesh)) {
           color?.dispose();
+          initialColor = null;
+          modelResources.dispose();
           onError();
           return;
         }
@@ -709,34 +752,32 @@ export default function TVScene({
         });
         if (referenceLightProcessing)
           pbrMaterials.forEach(configureMaterialLightProcessing);
-        const oldMaterial = screen.material;
         screen.material = screenMaterial;
-        if (Array.isArray(oldMaterial))
-          oldMaterial.forEach((material) => material.dispose());
-        else oldMaterial.dispose();
+        // The model owner retains the replaced material and its maps too.
 
         if (
           color &&
           initiallyEnhanced &&
           initialGeneration === generation &&
-          desktopView &&
+          quality.desktopView &&
           applyHighResolutionColor(color)
         ) {
           initialColor = null;
           enhanceTextureFiltering();
-          warmupFrames = 20;
-          baselineP90 = 0;
-          setQuality("enhanced");
+          quality.loadedDetail(true);
+          syncQuality();
         } else {
           color?.dispose();
           initialColor = null;
-          if (initiallyEnhanced && quality === "loading") {
-            if (!color) desktopDetailRejected = true;
-            setQuality(color ? "basic" : "rejected");
+          if (initiallyEnhanced && quality.quality === "loading") {
+            quality.initialDetailUnavailable(Boolean(color));
+            syncQuality();
           }
         }
 
         scene.add(loaded);
+        loaded.updateMatrixWorld(true);
+        updateZoomTarget();
         modelReady = true;
         await syncScreenLighting();
         if (!active) return;
@@ -747,50 +788,38 @@ export default function TVScene({
       .catch(() => {
         loadFailed = true;
         initialColor?.dispose();
+        initialColor = null;
         if (active) onError();
       });
 
     return () => {
       active = false;
+      refreshZoom.current = null;
       cancelAnimationFrame(frame);
       observer.disconnect();
       intersection.disconnect();
       window.removeEventListener("pointermove", onPointerMove);
+      renderer.domElement.removeEventListener("pointermove", onHover);
+      renderer.domElement.removeEventListener("pointerleave", onPointerLeave);
+      renderer.domElement.removeEventListener("click", onClick);
+      window.removeEventListener("keydown", onKeyDown);
       reducedMotion.removeEventListener("change", onMotionChange);
       finePointer.removeEventListener("change", onMotionChange);
       video.removeEventListener("playing", refresh);
       video.removeEventListener("pause", refresh);
       video.removeEventListener("seeked", refresh);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      video.removeEventListener(
+        "webkitbeginfullscreen",
+        onNativeFullscreenBegin,
+      );
+      video.removeEventListener("webkitendfullscreen", onNativeFullscreenEnd);
       video.removeEventListener("loadedmetadata", updateAspect);
       discardDetail();
       stopScreenLighting();
       texture.dispose();
-      const maps = new Set<Texture>();
-      model?.traverse((node) => {
-        if (node instanceof Mesh) {
-          node.geometry.dispose();
-          const materials = Array.isArray(node.material)
-            ? node.material
-            : [node.material];
-          materials.forEach((material) => {
-            if (material instanceof MeshStandardMaterial) {
-              for (const map of [
-                material.map,
-                material.normalMap,
-                material.bumpMap,
-                material.metalnessMap,
-                material.roughnessMap,
-                material.aoMap,
-              ]) {
-                if (map) maps.add(map);
-              }
-            }
-            material.dispose();
-          });
-        }
-      });
-      maps.forEach((map) => map.dispose());
+      modelResources.dispose();
       screenMaterial.dispose();
       room.traverse((node) => {
         if (node instanceof Mesh) {
@@ -804,9 +833,13 @@ export default function TVScene({
       renderer.dispose();
       mount.removeChild(renderer.domElement);
     };
-  }, [video, onReady, onError]);
+  }, [video, onReady, onError, onZoomChange]);
 
   return (
-    <div ref={container} className="absolute inset-0" aria-hidden="true" />
+    <div
+      ref={container}
+      className="tv-canvas-renderer absolute top-0 left-0"
+      aria-hidden="true"
+    />
   );
 }

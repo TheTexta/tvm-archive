@@ -12,14 +12,20 @@ const catalogue = JSON.parse(
   await readFile(new URL("../data/catalogue.json", import.meta.url), "utf8"),
 );
 
-test("DVD-only search excludes online recordings and unknown dates stay explicitly filterable", () => {
-  const records = queryVideos(catalogue.videos, {
+test("unknown dates remain filterable across DVD and online recordings", () => {
+  const online = {
+    ...catalogue.videos[0],
+    id: "online",
+    dvdSlug: null,
+    year: null,
+  };
+  const records = queryVideos([...catalogue.videos, online], {
     ...defaultFilters,
-    source: "dvd",
     year: "unknown",
   });
   assert.ok(records.length > 0);
-  assert.ok(records.every((v) => v.dvdSlug && v.year === null));
+  assert.ok(records.every((v) => v.year === null));
+  assert.ok(records.includes(online));
 });
 test("search finds source-disc labels and ignores accents and case", () => {
   const records = queryVideos(catalogue.videos, {
@@ -53,7 +59,6 @@ test("shareable URL round-trips category combinations and disc selection", () =>
     q: "Golden Tape",
     categories: ["Events", "Campus life"],
     dvd: "golden-tape-2008",
-    source: "dvd",
     year: "2008",
     sort: "oldest",
   };
@@ -63,7 +68,25 @@ test("removed layout URLs and invalid control values fall back to supported defa
   const filters = readFilters("?view=list&sort=invalid&source=other");
   assert.ok(!("view" in filters));
   assert.equal(filters.sort, "added");
-  assert.equal(filters.source, "");
+  assert.ok(!("source" in filters));
+});
+test("removed source-type URLs cannot silently filter recordings", () => {
+  const online = { ...catalogue.videos[0], id: "online", dvdSlug: null };
+  const videos = [...catalogue.videos, online];
+  for (const source of ["dvd", "online", "other"]) {
+    const filters = readFilters(`?source=${source}`);
+    assert.ok(!("source" in filters));
+    assert.equal(queryVideos(videos, filters).length, videos.length);
+    assert.equal(filterSearch({ ...filters, source }), "");
+  }
+});
+test("DVD provenance links still select their disc without a source-type filter", () => {
+  const dvd = catalogue.videos[0].dvdSlug;
+  const filters = readFilters(`?dvd=${dvd}&source=online`);
+  const records = queryVideos(catalogue.videos, filters);
+  assert.ok(records.length > 0);
+  assert.ok(records.every((v) => v.dvdSlug === dvd));
+  assert.equal(filterSearch(filters), `dvd=${dvd}`);
 });
 test("public catalogue strips private staging fields and rejects unsafe playback URLs", () => {
   const input = structuredClone(catalogue);

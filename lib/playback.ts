@@ -33,6 +33,52 @@ export function saveAudioPreference(preference: AudioPreference) {
 
 type PlaybackMedia = { muted: boolean; play: () => Promise<void> };
 
+// Own only audio preferences/autoplay; native subscriptions, controls and the
+// decision to pause on teardown remain with each player.
+export function bindPlaybackPreferences(
+  media: PlaybackMedia &
+    Pick<
+      HTMLMediaElement,
+      "volume" | "addEventListener" | "removeEventListener"
+    >,
+  options: {
+    autoPlay: boolean;
+    onAutomaticMute?: (muted: boolean) => void;
+    onAutoplayBlocked?: () => void;
+    rememberOnDispose?: boolean;
+  },
+) {
+  let active = true;
+  let expected = readAudioPreference();
+  media.muted = expected.muted;
+  media.volume = expected.volume;
+  const rememberChange = () => {
+    if (media.muted === expected.muted && media.volume === expected.volume)
+      return;
+    expected = { muted: media.muted, volume: media.volume };
+    saveAudioPreference(expected);
+    if (active && !media.muted) options.onAutomaticMute?.(false);
+  };
+  media.addEventListener("volumechange", rememberChange);
+  if (options.autoPlay)
+    void attemptAutoplay(
+      media,
+      () => {
+        expected = { ...expected, muted: true };
+        options.onAutomaticMute?.(true);
+      },
+      () => active,
+    ).then((started) => {
+      if (active && !started) options.onAutoplayBlocked?.();
+    });
+  return () => {
+    if (!active) return;
+    active = false;
+    if (options.rememberOnDispose) rememberChange();
+    media.removeEventListener("volumechange", rememberChange);
+  };
+}
+
 // Muting to satisfy autoplay policy is temporary, never a saved viewer choice.
 export async function attemptAutoplay(
   media: PlaybackMedia,

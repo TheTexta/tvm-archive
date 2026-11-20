@@ -128,9 +128,6 @@ export function VideoCard({
             <Icon name="diagonal" size={17} />
           </motion.span>
         </MotionLink>
-        <div className="border-soft-line text-micro text-muted [&_.mono]:text-micro max-xs:gap-0.75 max-xs:text-micro max-xs:[&_.mono]:text-micro mt-1.75 flex justify-between gap-2 border-t pt-2 tracking-wide">
-          <span className="font-mono">{video.id}</span>
-        </div>
       </div>
     </article>
   );
@@ -182,7 +179,6 @@ export function ArchiveBrowser({
     filters.q ||
     filters.year ||
     filters.categories.length ||
-    filters.source ||
     filters.dvd
   );
   return (
@@ -276,25 +272,6 @@ export function ArchiveBrowser({
                 <option value="unknown">Undated</option>
               </select>
             </div>
-            <fieldset className={filterFieldsetClass}>
-              <legend className={filterLabelClass}>Source</legend>
-              {[
-                ["", "All videos"],
-                ["dvd", "DVD collection"],
-                ["online", "TVM online"],
-              ].map(([value, label]) => (
-                <label className={checkboxClass} key={value}>
-                  <input
-                    type="radio"
-                    name="source"
-                    value={value}
-                    checked={filters.source === value}
-                    onChange={() => update({ source: value })}
-                  />
-                  <span>{label}</span>
-                </label>
-              ))}
-            </fieldset>
           </div>
         </aside>
         <div className="min-w-0">

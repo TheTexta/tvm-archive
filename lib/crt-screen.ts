@@ -26,7 +26,7 @@ export const crtVertexShader = /* glsl */ `
 
 export const crtFragmentShader = /* glsl */ `
   uniform sampler2D tvVideo;
-  uniform float tvAspect;
+  uniform vec2 tvFilmSize;
   uniform vec2 tvRaster;
   uniform float tvCrt;
   varying vec2 screenUv;
@@ -81,11 +81,7 @@ export const crtFragmentShader = /* glsl */ `
     vec2 warped = aperture * (1.0 + tvCrt * vec2(0.008, 0.012)
       * aperture.yx * aperture.yx);
     vec2 uv = warped * 0.5 + 0.5;
-    float screenAspect = 0.52 / 0.442;
-    vec2 filmSize = tvAspect > screenAspect
-      ? vec2(1.0, screenAspect / tvAspect)
-      : vec2(tvAspect / screenAspect, 1.0);
-    vec2 filmUv = (uv - 0.5) / filmSize + 0.5;
+    vec2 filmUv = (uv - 0.5) / tvFilmSize + 0.5;
 
     // Derivatives stay outside divergent branches. Filter the emulated raster
     // and phosphor pattern out before either becomes subpixel during parallax.
@@ -95,7 +91,7 @@ export const crtFragmentShader = /* glsl */ `
     float maskVisibility = 1.0 - smoothstep(0.5, 1.0, fwidth(maskUv.x));
 
     vec3 color = vec3(0.0);
-    if (all(lessThanEqual(abs(uv - 0.5), filmSize * 0.5))) {
+    if (all(lessThanEqual(abs(uv - 0.5), tvFilmSize * 0.5))) {
       color = videoLinear(filmUv);
       if (tvCrt > 0.0) {
         if (lineVisibility > 0.0)

@@ -8,11 +8,7 @@ import { ArchiveBrowser } from "./archive-browser";
 import { Icon } from "./icon";
 import { useMotionScroll } from "./motion-provider";
 
-export function ArchiveHome({
-  videos,
-}: {
-  videos: Video[];
-}) {
+export function ArchiveHome({ videos }: { videos: Video[] }) {
   const [featured, setFeatured] = useState<Video | null>(videos[0] ?? null);
   const [ready, setReady] = useState(false);
   const [autoplay, setAutoplay] = useState(false);
@@ -77,7 +73,7 @@ export function ArchiveHome({
         )}
         <h1 className="sr-only">TVM Archive</h1>
         {featured && (
-          <div className="tv-hero-info max-tablet:px-6 max-xs:bottom-26 max-xs:px-4.5 pointer-events-none absolute inset-x-0 bottom-28 z-10 flex items-end justify-between gap-6 px-10.5">
+          <div className="tv-hero-info max-tablet:px-6 max-xs:bottom-26 max-xs:px-4.5 pointer-events-none absolute inset-x-0 bottom-10 z-10 flex items-end justify-between gap-6 px-10.5">
             <div className="max-xs:max-w-47 max-w-72">
               <p className="text-muted max-xs:text-[9px] mb-2 text-[10px] font-semibold tracking-wide">
                 {featured.category} / {featured.year ?? "Undated"}
@@ -92,10 +88,10 @@ export function ArchiveHome({
                 Video details <Icon name="diagonal" size={14} />
               </Link>
             </div>
-            <div className="max-tablet:translate-y-10 max-xs:text-xs pointer-events-auto flex flex-col items-end gap-2.5 text-sm">
+            <div className="min-tablet:flex-row min-tablet:gap-5 max-tablet:translate-y-10 max-xs:text-xs pointer-events-auto flex flex-col items-end gap-2.5 text-sm">
               <button
                 onClick={() => window.dispatchEvent(new Event("tvm:shuffle"))}
-                className="hover:text-brand min-tablet:hidden inline-flex items-center gap-2 font-semibold"
+                className="hover:text-brand inline-flex items-center gap-2 font-semibold"
               >
                 <Icon name="shuffle" size={18} /> Pick another
               </button>

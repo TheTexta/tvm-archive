@@ -23,6 +23,23 @@ const paths = {
     </>
   ),
   play: <path d="m8 5 11 7-11 7Z" />,
+  pause: (
+    <>
+      <path d="M8 5v14M16 5v14" />
+    </>
+  ),
+  volume: (
+    <>
+      <path d="m11 5-6 4H2v6h3l6 4Z" />
+      <path d="M15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14" />
+    </>
+  ),
+  muted: (
+    <>
+      <path d="m11 5-6 4H2v6h3l6 4ZM16 9l6 6M16 15l6-6" />
+    </>
+  ),
+  fullscreen: <path d="M8 3H3v5M16 3h5v5M21 16v5h-5M8 21H3v-5" />,
   grid: (
     <>
       <rect x="3" y="3" width="6" height="6" />

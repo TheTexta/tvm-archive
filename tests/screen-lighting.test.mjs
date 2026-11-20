@@ -42,15 +42,27 @@ test("emission averages in linear light and includes black letterbox pixels", ()
   assert.throws(() => screenRegionColors(new Uint8ClampedArray(16), 3));
 });
 
-test("light sampling uses the same contain proportions as the playback screen", () => {
+test("light sampling fills the screen height and center-crops wide footage", () => {
   const aperture = 0.52 / 0.442;
   assert.deepEqual(screenFilmSize(aperture, aperture), [1, 1]);
   const [wideWidth, wideHeight] = screenFilmSize(16 / 9, aperture);
-  assert.equal(wideWidth, 1);
-  assert.ok(Math.abs(wideHeight - aperture / (16 / 9)) < 1e-10);
+  assert.equal(wideHeight, 1);
+  assert.ok(Math.abs(wideWidth - 16 / 9 / aperture) < 1e-10);
+  const leftSourceEdge = (0 - 0.5) / wideWidth + 0.5;
+  const rightSourceEdge = (1 - 0.5) / wideWidth + 0.5;
+  assert.ok(leftSourceEdge > 0);
+  assert.ok(rightSourceEdge < 1);
+  assert.ok(Math.abs(leftSourceEdge + rightSourceEdge - 1) < 1e-10);
+  assert.equal(screenFilmSize(4 / 3, aperture)[1], 1);
   const [portraitWidth, portraitHeight] = screenFilmSize(9 / 16, aperture);
   assert.equal(portraitHeight, 1);
   assert.ok(portraitWidth < 1);
+});
+
+test("height fitting has a safe proportion before metadata is available", () => {
+  for (const aspect of [0, -1, NaN, Infinity]) {
+    assert.deepEqual(screenFilmSize(aspect, 4 / 3), [1, 1]);
+  }
 });
 
 test("emission smoothing is frame-rate independent and bounds background-tab gaps", () => {

@@ -38,9 +38,11 @@ export function screenRegionColors(pixels: Uint8ClampedArray, size: number) {
 }
 
 export function screenFilmSize(videoAspect: number, screenAspect: number) {
-  return videoAspect > screenAspect
-    ? [1, screenAspect / videoAspect]
-    : [videoAspect / screenAspect, 1];
+  const aspect =
+    Number.isFinite(videoAspect) && videoAspect > 0 ? videoAspect : 4 / 3;
+  // Fit the full height, centering and cropping wide footage at the sides.
+  // Portrait sources still have black pillars; never stretch the recording.
+  return [aspect / screenAspect, 1] as const;
 }
 
 export function screenLightBlend(elapsedMs: number) {
