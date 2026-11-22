@@ -1,12 +1,17 @@
 # TVM McGill Archive — Project Plan
 
+Historical plan: its no-Three.js direction, layout proposals, and setup status
+predate the current Construct implementation. Use the [README](README.md) and
+[current design guide](docs/design-and-rendering.md) for implemented behavior;
+the proposals below are not evidence of current code or live deployment state.
+
 Status: local demo implemented October 1, 2026. Reference hierarchy confirmed: Internet Archive functionality, CKUT UI, and subtle design influence from elliotmairet.com, the owner's project showcased on dextery.dev. Static export; no Three.js.
 
 ## Implementation status
 
 The static frontend is built, with random homepage playback, search/filter/sort controls, grid/list views, watch pages, DVD collections, and a mobile layout. Eight real recordings from `/Volumes/A044/DVD Backups` have been converted to browser-ready MP4s and indexed without modifying the original files. Three are complete first-title recordings; five are labelled demo excerpts.
 
-The private browser admin, isolated `tvm_` database migrations, contact form and private admin inbox, R2 upload/publish function, catalogue export, and deployment-hook integration are implemented. Messages submit directly to Supabase without requiring email, with email as a secondary option. Database permissions and snapshot filtering are tested locally. Live Supabase migrations, R2 configuration, function deployment, and Vercel deployment remain setup work; the existing database contains another project and was not changed. Deployment monitoring, full-disc/title inventory, caption ingestion, and cross-browser/device release checks remain future work. See `README.md` for the concrete setup and import steps.
+The private browser admin, isolated `tvm_` database migrations, contact form and private admin inbox, R2 upload/publish function, catalogue export, and deployment-hook integration are implemented. Messages submit directly to Supabase without requiring email, with email as a secondary option. Database permissions and snapshot filtering are tested locally. Live Supabase migrations, R2 configuration, function deployment, and Vercel deployment remain setup work; the existing database contains another project and was not changed. Deployment monitoring, full-disc/title inventory, caption ingestion, and cross-browser/device release checks remain future work. See [backend setup](docs/admin-and-publishing.md) and [catalogue/import procedures](docs/catalogue-and-media.md) for current instructions.
 
 ## Goal
 
@@ -19,7 +24,7 @@ Use a static Next.js export on Vercel, Supabase Postgres and Auth for the catalo
 - Next.js 16.3.8 with App Router, React 19.2.8, TypeScript, and Tailwind CSS 4.
 - The app now contains the implemented archive frontend and private admin shell.
 - Before implementation, consult the installed Next.js guides in `node_modules/next/dist/docs/`, as required by `AGENTS.md`. The video, server/client component, deployment, and static-export guides were reviewed for this plan.
-- Keep this plan as the design and release roadmap; implemented behavior and setup instructions are documented in `README.md`.
+- Keep this plan as the historical design and release roadmap; implemented behavior starts in the [README](README.md), with [backend setup](docs/admin-and-publishing.md) and [catalogue/import instructions](docs/catalogue-and-media.md) in focused guides.
 
 ## Stack decisions
 
