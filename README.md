@@ -50,6 +50,14 @@ The build's prebuild step regenerates both catalogue snapshots; selecting
 `TVM_CATALOGUE_SOURCE=supabase` instead contacts the configured database.
 Local checks: `npm test`, `npm run lint`, and `npm run format:check`.
 
+GitHub Actions runs the `check` job on pull requests, pushes to `main`, and
+manual runs. It uses Node.js 22.23.4 for a locked install, lint, tests, and a
+static export with `TVM_CATALOGUE_SOURCE=local`. The job fails if the export
+changes either tracked catalogue snapshot. It uses no production credentials and
+does not seed a database, upload media, or deploy. It may download packages and
+fonts from the public network. Browser and GPU acceptance, and making `check`
+a required status check, are separate from this workflow.
+
 ## Architecture and design
 
 Next.js 16 App Router, React 19, TypeScript, Tailwind CSS 4, Motion, and Three.js.
